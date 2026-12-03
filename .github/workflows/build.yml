@@ -2,11 +2,6 @@ name: build ghc (loongarch64)
 
 on:
   push:
-    branches: [master]
-    paths:
-      - 'build.sh'
-      - 'patches/**'
-      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 concurrency:
@@ -16,6 +11,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
 
@@ -46,3 +43,11 @@ jobs:
           path: dist/*.tar.xz
           if-no-files-found: error
           compression-level: 0
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" dist/*.tar.xz --generate-notes
