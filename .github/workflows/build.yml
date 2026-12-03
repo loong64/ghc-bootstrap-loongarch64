@@ -1,0 +1,48 @@
+name: build ghc (loongarch64)
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'build.sh'
+      - 'patches/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential autoconf automake ccache curl file patch \
+            xz-utils bzip2 python3 pkg-config libncurses-dev
+          mkdir -p "$HOME/.cache/ccache" build
+
+      - name: Cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ccache
+          key: ${{ runner.os }}-ghc-loongarch64-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-ghc-loongarch64-
+
+      - name: Build
+        run: ./build.sh
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: ghc-loongarch64-linux-musl
+          path: dist/*.tar.xz
+          if-no-files-found: error
+          compression-level: 0

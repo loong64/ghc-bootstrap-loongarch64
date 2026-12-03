@@ -1,0 +1,546 @@
+ Makefile                          |   6 +-
+ aclocal.m4                        |  53 ++++++++--
+ compiler/cmm/PprC.hs              |  24 ++++-
+ compiler/main/DynFlags.hs         |   3 +-
+ docs/users_guide/conf.py          |   2 +-
+ docs/users_guide/flags.py         |   6 +-
+ docs/users_guide/ghc_config.py.in |   4 +-
+ libraries/gen_contents_index      |   4 +-
+ mk/build.mk                       | 204 ++++++++++++++++++++++++++++++++++++++
+ rts/posix/OSMem.c                 |   4 +
+ rts/posix/Signals.c               |   3 +-
+ rts/sm/Storage.c                  |   2 +-
+ utils/ghc-pkg/Main.hs             |   6 +-
+ 13 files changed, 297 insertions(+), 24 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index 8046e36e..5a0a8dd1 100644
+--- a/Makefile
++++ b/Makefile
+@@ -120,14 +120,14 @@ REALGOALS=$(filter-out \
+ $(REALGOALS) all: mk/config.mk.old mk/project.mk.old compiler/ghc.cabal.old
+ ifneq "$(OMIT_PHASE_0)" "YES"
+ 	@echo "===--- building phase 0"
+-	$(MAKE) --no-print-directory -f ghc.mk phase=0 phase_0_builds
++	$(MAKE) -j$(PARALLEL) -Onone --no-print-directory -f ghc.mk phase=0 phase_0_builds
+ endif
+ ifneq "$(OMIT_PHASE_1)" "YES"
+ 	@echo "===--- building phase 1"
+-	$(MAKE) --no-print-directory -f ghc.mk phase=1 phase_1_builds
++	$(MAKE) -j$(PARALLEL) -Onone --no-print-directory -f ghc.mk phase=1 phase_1_builds
+ endif
+ 	@echo "===--- building final phase"
+-	$(MAKE) --no-print-directory -f ghc.mk phase=final $@
++	$(MAKE) -j$(PARALLEL) -Onone --no-print-directory -f ghc.mk phase=final $@
+ 
+ # if BINARY_DIST_DIR is not set, assume we want the old
+ # behaviour of placing the binary dist into the current
+diff --git a/aclocal.m4 b/aclocal.m4
+index 87b7e851..33a35d4e 100644
+--- a/aclocal.m4
++++ b/aclocal.m4
+@@ -217,7 +217,7 @@ AC_DEFUN([FPTOOLS_SET_HASKELL_PLATFORM_VARS],
+         mipsel)
+             test -z "[$]2" || eval "[$]2=ArchMipsel"
+             ;;
+-        hppa|hppa1_1|ia64|m68k|nios2|rs6000|s390|s390x|sh4|vax)
++        hppa|hppa1_1|ia64|loongarch64|m68k|nios2|riscv32|riscv64|rs6000|s390|s390x|sh4|vax)
+             test -z "[$]2" || eval "[$]2=ArchUnknown"
+             ;;
+         *)
+@@ -288,11 +288,31 @@ AC_DEFUN([FPTOOLS_SET_HASKELL_PLATFORM_VARS],
+         esac
+     }
+ 
++    dnl Note [autoconf assembler checks and -flto]
++    dnl ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++    dnl
++    dnl Autoconf's AC_COMPILE_IFELSE macro is fragile in the case of checks
++    dnl which require that the assembler is run. Specifically, GCC does not run
++    dnl the assembler if invoked with `-c -flto`; it merely dumps its internal
++    dnl AST to the object file, to be compiled and assembled during the final
++    dnl link.
++    dnl
++    dnl This can cause configure checks like that for the
++    dnl .subsections_via_symbols directive to pass unexpected (see #16440),
++    dnl leading the build system to incorrectly conclude that the directive is
++    dnl supported.
++    dnl
++    dnl For this reason, it is important that configure checks that rely on the
++    dnl assembler failing use AC_LINK_IFELSE rather than AC_COMPILE_IFELSE,
++    dnl ensuring that the assembler sees the check.
++    dnl
++
+     dnl ** check for Apple-style dead-stripping support
+     dnl    (.subsections-via-symbols assembler directive)
+ 
+     AC_MSG_CHECKING(for .subsections_via_symbols)
+-    AC_COMPILE_IFELSE(
++    dnl See Note [autoconf assembler checks and -flto]
++    AC_LINK_IFELSE(
+         [AC_LANG_PROGRAM([], [__asm__ (".subsections_via_symbols");])],
+         [AC_MSG_RESULT(yes)
+          HaskellHaveSubsectionsViaSymbols=True
+@@ -305,8 +325,9 @@ AC_DEFUN([FPTOOLS_SET_HASKELL_PLATFORM_VARS],
+     dnl ** check for .ident assembler directive
+ 
+     AC_MSG_CHECKING(whether your assembler supports .ident directive)
+-    AC_COMPILE_IFELSE(
+-        [AC_LANG_SOURCE([__asm__ (".ident \"GHC x.y.z\"");])],
++    dnl See Note [autoconf assembler checks and -flto]
++    AC_LINK_IFELSE(
++        [AC_LANG_PROGRAM([__asm__ (".ident \"GHC x.y.z\"");], [])],
+         [AC_MSG_RESULT(yes)
+          HaskellHaveIdentDirective=True],
+         [AC_MSG_RESULT(no)
+@@ -330,8 +351,15 @@ AC_DEFUN([FPTOOLS_SET_HASKELL_PLATFORM_VARS],
+         ;;
+     esac
+     AC_MSG_CHECKING(for GNU non-executable stack support)
+-    AC_COMPILE_IFELSE(
+-        [AC_LANG_PROGRAM([__asm__ (".section .note.GNU-stack,\"\",$progbits");], [0])],
++    dnl See Note [autoconf assembler checks and -flto]
++    AC_LINK_IFELSE(
++       dnl the `main` function is placed after the .note.GNU-stack directive
++       dnl so we need to ensure that the active segment is correctly set,
++       dnl otherwise `main` will be placed in the wrong segment.
++        [AC_LANG_PROGRAM([
++           __asm__ (".section .note.GNU-stack,\"\",$progbits");
++           __asm__ (".section .text");
++         ], [0])],
+         [AC_MSG_RESULT(yes)
+          HaskellHaveGnuNonexecStack=True],
+         [AC_MSG_RESULT(no)
+@@ -585,7 +613,7 @@ AC_DEFUN([FP_SET_CFLAGS_C99],
+     CPPFLAGS="$$3"
+     unset ac_cv_prog_cc_c99
+     dnl perform detection
+-    _AC_PROG_CC_C99
++    AC_PROG_CC_C99
+     fp_cc_c99="$ac_cv_prog_cc_c99"
+     case "x$ac_cv_prog_cc_c99" in
+       x)   ;; # noop
+@@ -1854,7 +1882,10 @@ case "$1" in
+   ia64)
+     $2="ia64"
+     ;;
+-  m68k*)
++  loongarch64*)
++    $2="loongarch64"
++    ;;
++   m68k*)
+     $2="m68k"
+     ;;
+   mipseb*)
+@@ -1878,6 +1909,12 @@ case "$1" in
+   powerpc*)
+     $2="powerpc"
+     ;;
++  riscv64*)
++    $2="riscv64"
++    ;;
++  riscv|riscv32*)
++    $2="riscv32"
++    ;;
+   rs6000)
+     $2="rs6000"
+     ;;
+diff --git a/compiler/cmm/PprC.hs b/compiler/cmm/PprC.hs
+index 9e8ced88..7f5509b1 100644
+--- a/compiler/cmm/PprC.hs
++++ b/compiler/cmm/PprC.hs
+@@ -512,9 +512,12 @@ pprLit1 other = pprLit other
+ pprStatics :: DynFlags -> [CmmStatic] -> [SDoc]
+ pprStatics _ [] = []
+ pprStatics dflags (CmmStaticLit (CmmFloat f W32) : rest)
+-  -- floats are padded to a word by padLitToWord, see #1852
++  -- odd numbers of floats are padded to a word by mkVirtHeapOffsetsWithPadding
+   | wORD_SIZE dflags == 8, CmmStaticLit (CmmInt 0 W32) : rest' <- rest
+   = pprLit1 (floatToWord dflags f) : pprStatics dflags rest'
++  -- adjacent floats aren't padded but combined into a single word
++  | wORD_SIZE dflags == 8, CmmStaticLit (CmmFloat g W32) : rest' <- rest
++  = pprLit1 (floatPairToWord dflags f g) : pprStatics dflags rest'
+   | wORD_SIZE dflags == 4
+   = pprLit1 (floatToWord dflags f) : pprStatics dflags rest
+   | otherwise
+@@ -1261,6 +1264,25 @@ floatToWord dflags r
+              , wORDS_BIGENDIAN dflags    = 32
+              | otherwise                 = 0
+ 
++floatPairToWord :: DynFlags -> Rational -> Rational -> CmmLit
++floatPairToWord dflags r1 r2
++  = runST (do
++        arr <- newArray_ ((0::Int),1)
++        writeArray arr 0 (fromRational r1)
++        writeArray arr 1 (fromRational r2)
++        arr' <- castFloatToWord32Array arr
++        w32_1 <- readArray arr' 0
++        w32_2 <- readArray arr' 1
++        return (pprWord32Pair w32_1 w32_2)
++    )
++    where pprWord32Pair w32_1 w32_2
++              | wORDS_BIGENDIAN dflags =
++                  CmmInt ((shiftL i1 32) .|. i2) W64
++              | otherwise =
++                  CmmInt ((shiftL i2 32) .|. i1) W64
++              where i1 = toInteger w32_1
++                    i2 = toInteger w32_2
++
+ doubleToWords :: DynFlags -> Rational -> [CmmLit]
+ doubleToWords dflags r
+   = runST (do
+diff --git a/compiler/main/DynFlags.hs b/compiler/main/DynFlags.hs
+index 53913265..b51d5469 100644
+--- a/compiler/main/DynFlags.hs
++++ b/compiler/main/DynFlags.hs
+@@ -1298,7 +1298,8 @@ opt_P_signature dflags =
+ opt_F                 :: DynFlags -> [String]
+ opt_F dflags = sOpt_F (settings dflags)
+ opt_c                 :: DynFlags -> [String]
+-opt_c dflags = concatMap (wayOptc (targetPlatform dflags)) (ways dflags)
++opt_c dflags = [ "-mcmodel=medium" ]
++            ++ concatMap (wayOptc (targetPlatform dflags)) (ways dflags)
+             ++ sOpt_c (settings dflags)
+ opt_a                 :: DynFlags -> [String]
+ opt_a dflags = sOpt_a (settings dflags)
+diff --git a/docs/users_guide/conf.py b/docs/users_guide/conf.py
+index 0732c5cc..a6fa838b 100644
+--- a/docs/users_guide/conf.py
++++ b/docs/users_guide/conf.py
+@@ -77,7 +77,7 @@ htmlhelp_basename = 'GHCUsersGuide'
+ latex_elements = {
+     'inputenc': '',
+     'utf8extra': '',
+-    'preamble': '''
++    'preamble': r'''
+ \usepackage{fontspec}
+ \usepackage{makeidx}
+ \setsansfont{DejaVu Sans}
+diff --git a/docs/users_guide/flags.py b/docs/users_guide/flags.py
+index 21c7ae3a..b071fec6 100644
+--- a/docs/users_guide/flags.py
++++ b/docs/users_guide/flags.py
+@@ -50,7 +50,7 @@ import sphinx
+ from sphinx import addnodes
+ from sphinx.domains.std import GenericObject
+ from sphinx.errors import SphinxError
+-from distutils.version import LooseVersion
++from packaging.version import parse
+ from utils import build_table_from_list
+ 
+ ### Settings
+@@ -600,8 +600,8 @@ def purge_flags(app, env, docname):
+ 
+ def setup(app):
+     # The override argument to add_directive_to_domain is only supported by >= 1.8
+-    sphinx_version = LooseVersion(sphinx.__version__)
+-    override_arg = {'override': True} if sphinx_version >= LooseVersion('1.8') else {}
++    sphinx_version = parse(sphinx.__version__)
++    override_arg = {'override': True} if sphinx_version >= parse('1.8') else {}
+ 
+     # Add ghc-flag directive, and override the class with our own
+     app.add_object_type('ghc-flag', 'ghc-flag')
+diff --git a/docs/users_guide/ghc_config.py.in b/docs/users_guide/ghc_config.py.in
+index 4ff77adc..5ec6a60d 100644
+--- a/docs/users_guide/ghc_config.py.in
++++ b/docs/users_guide/ghc_config.py.in
+@@ -1,6 +1,6 @@
+ extlinks = {
+-    'ghc-ticket': ('https://ghc.haskell.org/trac/ghc/ticket/%s', 'Trac #'),
+-    'ghc-wiki': ('https://ghc.haskell.org/trac/ghc/wiki/%s', 'Trac #'),
++    'ghc-ticket': ('https://ghc.haskell.org/trac/ghc/ticket/%s', 'Trac %s'),
++    'ghc-wiki': ('https://ghc.haskell.org/trac/ghc/wiki/%s', 'Trac %s'),
+ }
+ 
+ libs_base_uri = '../libraries'
+diff --git a/libraries/gen_contents_index b/libraries/gen_contents_index
+index 29be2e13..85f86303 100644
+--- a/libraries/gen_contents_index
++++ b/libraries/gen_contents_index
+@@ -47,7 +47,9 @@ then
+                 HADDOCK_ARGS="$HADDOCK_ARGS $HADDOCK_ARG"
+     done
+ else
+-    HADDOCK=../../../../../bin/haddock
++    if ! ls */*.haddock &>/dev/null; then exit 0; fi
++
++    HADDOCK=/usr/bin/haddock
+     # We don't want the GHC API to swamp the index
+     HADDOCK_FILES=`ls -1 */*.haddock | grep -v '/ghc\.haddock' | sort`
+     HADDOCK_ARGS="-p prologue.txt"
+diff --git a/mk/build.mk b/mk/build.mk
+new file mode 100644
+index 00000000..d5f70517
+--- /dev/null
++++ b/mk/build.mk
+@@ -0,0 +1,204 @@
++# -----------------------------------------------------------------------------
++# A Sample build.mk
++#
++# Uncomment one of the following BuildFlavour settings to get the desired
++# overall build type, and then tweak the options in the relevant section
++# below.
++
++# Uncomment one of these to select a build profile below:
++
++# Full build with max optimisation and everything enabled (very slow build)
++BuildFlavour = perf
++
++# As above but build GHC using the LLVM backend
++#BuildFlavour = perf-llvm
++
++# Fast build with optimised libraries, no profiling (RECOMMENDED):
++#BuildFlavour = quick
++
++# Even faster build.  NOT RECOMMENDED: the libraries will be
++# completely unoptimised, so any code built with this compiler
++# (including stage2) will run very slowly:
++#BuildFlavour = quickest
++
++# Profile the stage2 compiler:
++#BuildFlavour = prof
++
++# A development build, working on the stage 1 compiler:
++#BuildFlavour = devel1
++
++# A development build, working on the stage 2 compiler:
++#BuildFlavour = devel2
++
++# An unregisterised, optimised build of ghc, for porting:
++#BuildFlavour = unreg
++
++GhcLibWays = v
++
++# -------- 1. A Performance/Distribution build--------------------------------
++
++ifeq "$(BuildFlavour)" "perf"
++
++# perf matches the default settings, repeated here for comparison:
++
++SRC_HC_OPTS     = -O -H64m
++GhcStage1HcOpts = -O -fasm
++GhcStage2HcOpts = -O2 -fasm
++GhcHcOpts       = -Rghc-timing
++GhcLibHcOpts    = -O2
++GhcLibWays     += p
++
++ifeq "$(PlatformSupportsSharedLibs)" "YES"
++GhcLibWays += dyn
++endif
++
++endif
++
++# ---------------- Perf build using LLVM -------------------------------------
++
++ifeq "$(BuildFlavour)" "perf-llvm"
++
++SRC_HC_OPTS     = -O -H64m -fllvm
++GhcStage1HcOpts = -O -fllvm
++GhcStage2HcOpts = -O2 -fllvm
++GhcHcOpts       = -Rghc-timing
++GhcLibHcOpts    = -O2
++GhcLibWays     += p
++
++ifeq "$(PlatformSupportsSharedLibs)" "YES"
++GhcLibWays += dyn
++endif
++
++endif
++
++# -------- A Fast build ------------------------------------------------------
++
++ifeq "$(BuildFlavour)" "quickest"
++
++SRC_HC_OPTS        = -H64m -O0 -fasm
++GhcStage1HcOpts    = -O -fasm
++GhcStage2HcOpts    = -O0 -fasm
++GhcLibHcOpts       = -O0 -fasm
++SplitObjs          = NO
++HADDOCK_DOCS       = NO
++BUILD_DOCBOOK_HTML = NO
++BUILD_DOCBOOK_PS   = NO
++BUILD_DOCBOOK_PDF  = NO
++
++endif
++
++# -------- A Fast build with optimised libs ----------------------------------
++
++ifeq "$(BuildFlavour)" "quick"
++
++SRC_HC_OPTS        = -H64m -O0 -fasm
++GhcStage1HcOpts    = -O -fasm
++GhcStage2HcOpts    = -O0 -fasm
++GhcLibHcOpts       = -O -fasm
++SplitObjs          = NO
++HADDOCK_DOCS       = NO
++BUILD_DOCBOOK_HTML = NO
++BUILD_DOCBOOK_PS   = NO
++BUILD_DOCBOOK_PDF  = NO
++
++endif
++
++# -------- Profile the stage2 compiler ---------------------------------------
++
++ifeq "$(BuildFlavour)" "prof"
++
++SRC_HC_OPTS        = -H64m -O0 -fasm
++GhcStage1HcOpts    = -O -fasm
++GhcStage2HcOpts    = -O -fasm
++GhcLibHcOpts       = -O -fasm
++
++GhcLibWays         += p
++GhcProfiled        = YES
++
++SplitObjs          = NO
++HADDOCK_DOCS       = NO
++BUILD_DOCBOOK_HTML = NO
++BUILD_DOCBOOK_PS   = NO
++BUILD_DOCBOOK_PDF  = NO
++
++endif
++
++
++# -------- A Development build (stage 1) -------------------------------------
++
++ifeq "$(BuildFlavour)" "devel1"
++
++SRC_HC_OPTS        = -H64m -O -fasm
++GhcLibHcOpts       = -O -dcore-lint
++GhcStage1HcOpts    = -Rghc-timing -O0 -DDEBUG
++GhcStage2HcOpts    = -Rghc-timing -O -fasm
++SplitObjs          = NO
++HADDOCK_DOCS       = NO
++BUILD_DOCBOOK_HTML = NO
++BUILD_DOCBOOK_PS   = NO
++BUILD_DOCBOOK_PDF  = NO
++LAX_DEPENDENCIES   = YES
++
++endif
++
++# -------- A Development build (stage 2) -------------------------------------
++
++ifeq "$(BuildFlavour)" "devel2"
++
++SRC_HC_OPTS        = -H64m -O -fasm
++GhcLibHcOpts       = -O -dcore-lint
++GhcStage1HcOpts    = -Rghc-timing -O -fasm
++GhcStage2HcOpts    = -Rghc-timing -O0 -DDEBUG
++SplitObjs          = NO
++HADDOCK_DOCS       = NO
++BUILD_DOCBOOK_HTML = NO
++BUILD_DOCBOOK_PS   = NO
++BUILD_DOCBOOK_PDF  = NO
++LAX_DEPENDENCIES   = YES
++
++# After stage 1 and the libraries have been built, you can uncomment this line:
++
++# stage=2
++
++# Then stage 1 will not be touched by the build system, until
++# you comment the line again.  This is a useful trick for when you're
++# working on stage 2 and want to freeze stage 1 and the libraries for
++# a while.
++
++endif
++
++# -------- A Unregisterised build) -------------------------------------------
++
++ifeq "$(BuildFlavour)" "unreg"
++
++# Note that the LLVM backend works in unregisterised mode as well as
++# registerised mode. This often makes it a good choice for porting
++# GHC.
++
++GhcUnregisterised    = YES
++GhcWithNativeCodeGen = NO
++
++SRC_HC_OPTS          = -O -H64m # -fllvm
++GhcStage1HcOpts      = -O
++GhcStage2HcOpts      = -O2
++GhcHcOpts            = -Rghc-timing
++GhcLibHcOpts         = -O2
++SplitObjs            = NO
++HADDOCK_DOCS         = NO
++BUILD_DOCBOOK_HTML   = NO
++BUILD_DOCBOOK_PS     = NO
++BUILD_DOCBOOK_PDF    = NO
++
++endif
++
++# -----------------------------------------------------------------------------
++# Other settings that might be useful
++
++# NoFib settings
++NoFibWays =
++STRIP_CMD = :
++
++HADDOCK_DOCS = YES
++BUILD_DOCBOOK_HTML = YES
++BUILD_DOCBOOK_PS   = NO
++BUILD_DOCBOOK_PDF  = NO
+diff --git a/rts/posix/OSMem.c b/rts/posix/OSMem.c
+index 5058f037..3c4455e5 100644
+--- a/rts/posix/OSMem.c
++++ b/rts/posix/OSMem.c
+@@ -476,6 +476,8 @@ osTryReserveHeapMemory (W_ len, void *hint)
+     void *base, *top;
+     void *start, *end;
+ 
++    ASSERT((len & ~MBLOCK_MASK) == len);
++
+     /* We try to allocate len + MBLOCK_SIZE,
+        because we need memory which is MBLOCK_SIZE aligned,
+        and then we discard what we don't need */
+@@ -552,6 +554,8 @@ void *osReserveHeapMemory(void *startAddressPtr, W_ *len)
+ 
+     attempt = 0;
+     while (1) {
++        *len &= ~MBLOCK_MASK;
++
+         if (*len < MBLOCK_SIZE) {
+             // Give up if the system won't even give us 16 blocks worth of heap
+             barf("osReserveHeapMemory: Failed to allocate heap storage");
+diff --git a/rts/posix/Signals.c b/rts/posix/Signals.c
+index 4cd1e386..b56d4641 100644
+--- a/rts/posix/Signals.c
++++ b/rts/posix/Signals.c
+@@ -678,7 +678,8 @@ initDefaultHandlers(void)
+     }
+ 
+ #if defined(HAVE_SIGINTERRUPT)
+-    siginterrupt(SIGINT, 1);    // isn't this the default? --SDM
++    // siginterrupt(SIGINT, 1);    // isn't this the default? --SDM
++    sigaction(SA_RESTART, &action, &oact);
+ #endif
+ 
+     // install the SIGFPE handler
+diff --git a/rts/sm/Storage.c b/rts/sm/Storage.c
+index 52dab737..b77723b8 100644
+--- a/rts/sm/Storage.c
++++ b/rts/sm/Storage.c
+@@ -1375,7 +1375,7 @@ extern void __clear_cache(void * begin, void * end);
+  * It existed before __builtin___clear_cache was introduced.
+  * See Trac #8562.
+  */
+-extern void __clear_cache(char * begin, char * end);
++extern void __clear_cache(void * begin, void * end);
+ #endif /* __GNUC__ */
+ 
+ /* On ARM and other platforms, we need to flush the cache after
+diff --git a/utils/ghc-pkg/Main.hs b/utils/ghc-pkg/Main.hs
+index 69137eb4..7367cf83 100644
+--- a/utils/ghc-pkg/Main.hs
++++ b/utils/ghc-pkg/Main.hs
+@@ -1888,8 +1888,10 @@ checkPackageConfig pkg verbosity db_stack
+   mapM_ (checkDir True  "dynamic-library-dirs") (libraryDynDirs pkg)
+   mapM_ (checkDir True  "include-dirs") (includeDirs pkg)
+   mapM_ (checkDir True  "framework-dirs") (frameworkDirs pkg)
+-  mapM_ (checkFile   True "haddock-interfaces") (haddockInterfaces pkg)
+-  mapM_ (checkDirURL True "haddock-html")       (haddockHTMLs pkg)
++  -- In Debian, it is quite normal that the package is installed without the
++  -- documentation. Do not print a warning there.
++  -- mapM_ (checkFile   True "haddock-interfaces") (haddockInterfaces pkg)
++  -- mapM_ (checkDirURL True "haddock-html")       (haddockHTMLs pkg)
+   checkDuplicateModules pkg
+   checkExposedModules db_stack pkg
+   checkOtherModules pkg

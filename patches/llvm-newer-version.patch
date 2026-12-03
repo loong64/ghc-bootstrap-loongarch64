@@ -1,0 +1,26 @@
+diff --git a/configure.ac b/configure.ac
+index 12ed54f..5027121 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -513,7 +513,7 @@ AC_SUBST(InstallNameToolCmd)
+ # versions of LLVM simultaneously, but that stopped working around
+ # 3.5/3.6 release of LLVM.
+ LlvmMinVersion=13  # inclusive
+-LlvmMaxVersion=16 # not inclusive
++LlvmMaxVersion=22 # not inclusive
+ AC_SUBST([LlvmMinVersion])
+ AC_SUBST([LlvmMaxVersion])
+ 
+diff --git a/configure b/configure
+index 5853c1e..a5ca509 100755
+--- a/configure
++++ b/configure
+@@ -10667,7 +10667,7 @@ InstallNameToolCmd="$INSTALL_NAME_TOOL"
+ # versions of LLVM simultaneously, but that stopped working around
+ # 3.5/3.6 release of LLVM.
+ LlvmMinVersion=13  # inclusive
+-LlvmMaxVersion=16 # not inclusive
++LlvmMaxVersion=22 # not inclusive
+ 
+ 
+ 
