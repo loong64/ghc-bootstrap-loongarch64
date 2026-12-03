@@ -1,0 +1,160 @@
+--- a/Makefile
++++ b/Makefile
+@@ -121,14 +121,14 @@
+ $(REALGOALS) all: mk/config.mk.old mk/project.mk.old compiler/ghc.cabal.old
+ ifneq "$(OMIT_PHASE_0)" "YES"
+ 	@echo "===--- building phase 0"
+-	$(MAKE) --no-print-directory -f ghc.mk phase=0 phase_0_builds
++	$(MAKE) $(if $(PARALLEL),-j$(PARALLEL),) -Onone --no-print-directory -f ghc.mk phase=0 phase_0_builds
+ endif
+ ifneq "$(OMIT_PHASE_1)" "YES"
+ 	@echo "===--- building phase 1"
+-	$(MAKE) --no-print-directory -f ghc.mk phase=1 phase_1_builds
++	$(MAKE) $(if $(PARALLEL),-j$(PARALLEL),) -Onone --no-print-directory -f ghc.mk phase=1 phase_1_builds
+ endif
+ 	@echo "===--- building final phase"
+-	$(MAKE) --no-print-directory -f ghc.mk phase=final $@
++	$(MAKE) $(if $(PARALLEL),-j$(PARALLEL),) -Onone --no-print-directory -f ghc.mk phase=final $@
+ 
+ # if BINARY_DIST_DIR is not set, assume we want the old
+ # behaviour of placing the binary dist into the current
+--- a/aclocal.m4
++++ b/aclocal.m4
+@@ -217,7 +217,7 @@
+         mipsel)
+             test -z "[$]2" || eval "[$]2=ArchMipsel"
+             ;;
+-        hppa|hppa1_1|ia64|m68k|nios2|riscv32|riscv64|rs6000|s390|s390x|sh4|vax)
++        hppa|hppa1_1|ia64|loongarch64|m68k|nios2|riscv32|riscv64|rs6000|s390|s390x|sh4|vax)
+             test -z "[$]2" || eval "[$]2=ArchUnknown"
+             ;;
+         *)
+@@ -613,7 +613,7 @@
+     CPPFLAGS="$$3"
+     unset ac_cv_prog_cc_c99
+     dnl perform detection
+-    _AC_PROG_CC_C99
++    AC_PROG_CC_C99
+     fp_cc_c99="$ac_cv_prog_cc_c99"
+     case "x$ac_cv_prog_cc_c99" in
+       x)   ;; # noop
+@@ -1910,6 +1910,9 @@
+   ia64)
+     $2="ia64"
+     ;;
++  loongarch64*)
++    $2="loongarch64"
++    ;;
+   m68k*)
+     $2="m68k"
+     ;;
+--- a/compiler/main/DynFlags.hs
++++ b/compiler/main/DynFlags.hs
+@@ -1418,7 +1418,8 @@
+ opt_F                 :: DynFlags -> [String]
+ opt_F dflags = sOpt_F (settings dflags)
+ opt_c                 :: DynFlags -> [String]
+-opt_c dflags = concatMap (wayOptc (targetPlatform dflags)) (ways dflags)
++opt_c dflags = [ "-mcmodel=medium" ]
++            ++ concatMap (wayOptc (targetPlatform dflags)) (ways dflags)
+             ++ sOpt_c (settings dflags)
+ opt_a                 :: DynFlags -> [String]
+ opt_a dflags = sOpt_a (settings dflags)
+--- a/docs/users_guide/conf.py
++++ b/docs/users_guide/conf.py
+@@ -77,7 +77,7 @@
+ latex_elements = {
+     'inputenc': '',
+     'utf8extra': '',
+-    'preamble': '''
++    'preamble': r'''
+ \usepackage{fontspec}
+ \usepackage{makeidx}
+ \setsansfont{DejaVu Sans}
+--- a/docs/users_guide/flags.py
++++ b/docs/users_guide/flags.py
+@@ -50,7 +50,7 @@
+ from sphinx import addnodes
+ from sphinx.domains.std import GenericObject
+ from sphinx.errors import SphinxError
+-from distutils.version import LooseVersion
++from packaging.version import parse
+ from utils import build_table_from_list
+ 
+ ### Settings
+@@ -602,8 +602,8 @@
+ 
+ def setup(app):
+     # The override argument to add_directive_to_domain is only supported by >= 1.8
+-    sphinx_version = LooseVersion(sphinx.__version__)
+-    override_arg = {'override': True} if sphinx_version >= LooseVersion('1.8') else {}
++    sphinx_version = parse(sphinx.__version__)
++    override_arg = {'override': True} if sphinx_version >= parse('1.8') else {}
+ 
+     # Add ghc-flag directive, and override the class with our own
+     app.add_object_type('ghc-flag', 'ghc-flag')
+--- a/docs/users_guide/ghc_config.py.in
++++ b/docs/users_guide/ghc_config.py.in
+@@ -1,6 +1,6 @@
+ extlinks = {
+-    'ghc-ticket': ('https://gitlab.haskell.org/ghc/ghc/issues/%s', 'Issue #'),
+-    'ghc-wiki': ('https://gitlab.haskell.org/ghc/ghc/wikis/%s', 'GHC Wiki'),
++    'ghc-ticket': ('https://gitlab.haskell.org/ghc/ghc/issues/%s', 'Issue #%s'),
++    'ghc-wiki': ('https://gitlab.haskell.org/ghc/ghc/wikis/%s', 'GHC Wiki %s'),
+ }
+ 
+ libs_base_uri = '../libraries'
+--- a/libraries/gen_contents_index
++++ b/libraries/gen_contents_index
+@@ -47,6 +47,8 @@
+                 HADDOCK_ARGS="$HADDOCK_ARGS $HADDOCK_ARG"
+     done
+ else
++    # Documentation is optional in binary distributions.
++    ls */*.haddock >/dev/null 2>&1 || exit 0
+     HADDOCK=../../../../../bin/haddock
+     # We don't want the GHC API to swamp the index
+     HADDOCK_FILES=`ls -1 */*.haddock | grep -v '/ghc\.haddock' | sort`
+--- a/mk/build.mk
++++ b/mk/build.mk
+@@ -0,0 +1,2 @@
++# Keep the distribution binaries unstripped, as in the 8.6.4 port.
++STRIP_CMD = :
+--- a/rts/posix/Signals.c
++++ b/rts/posix/Signals.c
+@@ -676,9 +676,7 @@
+         sysErrorBelch("warning: failed to install SIGINT handler");
+     }
+ 
+-#if defined(HAVE_SIGINTERRUPT)
+-    siginterrupt(SIGINT, 1);    // isn't this the default? --SDM
+-#endif
++/* sa_flags is already zero, so SIGINT will interrupt system calls. */
+ 
+     // install the SIGFPE handler
+ 
+--- a/rts/sm/Storage.c
++++ b/rts/sm/Storage.c
+@@ -1385,7 +1385,7 @@
+  * It existed before __builtin___clear_cache was introduced.
+  * See Trac #8562.
+  */
+-extern void __clear_cache(char * begin, char * end);
++extern void __clear_cache(void * begin, void * end);
+ #endif /* __GNUC__ */
+ 
+ /* On ARM and other platforms, we need to flush the cache after
+--- a/utils/ghc-pkg/Main.hs
++++ b/utils/ghc-pkg/Main.hs
+@@ -1889,8 +1889,9 @@
+   mapM_ (checkDir True  "dynamic-library-dirs") (libraryDynDirs pkg)
+   mapM_ (checkDir True  "include-dirs") (includeDirs pkg)
+   mapM_ (checkDir True  "framework-dirs") (frameworkDirs pkg)
+-  mapM_ (checkFile   True "haddock-interfaces") (haddockInterfaces pkg)
+-  mapM_ (checkDirURL True "haddock-html")       (haddockHTMLs pkg)
++  -- Binary distributions may omit the optional documentation.
++  -- mapM_ (checkFile   True "haddock-interfaces") (haddockInterfaces pkg)
++  -- mapM_ (checkDirURL True "haddock-html")       (haddockHTMLs pkg)
+   checkDuplicateModules pkg
+   checkExposedModules db_stack pkg
+   checkOtherModules pkg

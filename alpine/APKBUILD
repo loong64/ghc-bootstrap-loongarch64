@@ -1,0 +1,22 @@
+# Bootstrap compiler for Alpine on LoongArch64.
+pkgname=ghc
+pkgver=${GHC_VERSION:-8.8.3}
+pkgrel=0
+pkgdesc="Glasgow Haskell Compiler bootstrap for LoongArch64"
+url="https://www.haskell.org/ghc/"
+arch="loongarch64"
+license="BSD-3-Clause"
+depends="gcc musl-dev binutils gmp-dev libffi-dev"
+makedepends="make perl"
+provides="ghc-bootstrap=$pkgver"
+# GHC stores its shared libraries in per-package directories below this path.
+ldpath="/usr/lib/ghc-$pkgver"
+options="!check !strip ldpath-recursive"
+source="ghc-$pkgver-loongarch64-unknown-linux.tar.xz"
+builddir="$srcdir/ghc-$pkgver"
+
+package() {
+	cd "$builddir"
+	./configure --prefix=/usr
+	make install DESTDIR="$pkgdir"
+}

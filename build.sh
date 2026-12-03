@@ -8,7 +8,7 @@ PATCH_DIR="$PROJECT_DIR/patches"
 JOBS="$(nproc)"
 STAGE="${STAGE:-all}"
 
-GHC_VERSION=8.6.4
+GHC_VERSION="${GHC_VERSION:-8.8.3}"
 TARGET=loongarch64-linux-musl
 BOOT_URL="https://downloads.haskell.org/~ghc/${GHC_VERSION}/ghc-${GHC_VERSION}-x86_64-deb9-linux.tar.xz"
 GHC_SRC_URL="https://downloads.haskell.org/~ghc/${GHC_VERSION}/ghc-${GHC_VERSION}-src.tar.xz"
@@ -26,7 +26,7 @@ NCURSES_PREFIX="$TOOLCHAIN/loongarch64-linux-musl"
 GMP_WORK="$BUILD_DIR/gmp-source"
 
 GHC_PATCHES=(
-  "$PATCH_DIR/ghc-8.6.4-alt10.0.port.patch"
+  "$PATCH_DIR/ghc-${GHC_VERSION}-loongarch64.patch"
 )
 LIBFFI_PATCHES=(
   "$PATCH_DIR/0001-Support-loongarch64.patch"
@@ -176,7 +176,8 @@ prepare_compat_libs() {
 
 prepare_bootstrap_ghc() {
   fetch "$(basename "$BOOT_URL")" "$BOOT_URL"
-  if ! "$BOOT_INSTALL/bin/ghc-pkg" latest ghc-prim >/dev/null 2>&1; then
+  if [ "$("$BOOT_INSTALL/bin/ghc" --numeric-version 2>/dev/null || true)" != "$GHC_VERSION" ] ||
+     ! "$BOOT_INSTALL/bin/ghc-pkg" latest ghc-prim >/dev/null 2>&1; then
     log "install x86_64 bootstrap ghc"
     rm -rf "$BOOT_INSTALL" "$BUILD_DIR/bootstrap-src"
     mkdir -p "$BUILD_DIR/bootstrap-src"
@@ -190,7 +191,7 @@ prepare_bootstrap_ghc() {
 
 configure_ghc() {
   local cflags="-O2 -fcommon -mcmodel=medium -Wno-error=implicit-function-declaration -Wno-error=implicit-int"
-  local cfg="$TARGET|$NCURSES_PREFIX|$BOOT_INSTALL|$cflags"
+  local cfg="$GHC_VERSION|$TARGET|$NCURSES_PREFIX|$BOOT_INSTALL|$cflags"
   local stamp="$STAMPS/ghc-configure.done"
   if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$cfg" ] && [ -f "$SRC_DIR/config.status" ]; then
     log "ghc already configured"
@@ -198,7 +199,8 @@ configure_ghc() {
   fi
   rm -f "$SRC_DIR/config.status"
   log "configure ghc cross build"
-  (cd "$SRC_DIR" && \
+  if ! (cd "$SRC_DIR" && \
+    GHC="$BOOT_INSTALL/bin/ghc" \
     CC=loongarch64-linux-musl-gcc \
     CXX=loongarch64-linux-musl-g++ \
     LD=loongarch64-linux-musl-ld \
@@ -213,10 +215,12 @@ configure_ghc() {
       --host=x86_64-pc-linux-gnu \
       --target="$TARGET" \
       --prefix="$BUILD_DIR/install" \
-      --with-ghc="$BOOT_INSTALL/bin/ghc" \
       --enable-unregisterised \
       CFLAGS="$cflags" \
-      >"$BUILD_DIR/ghc-configure.log" 2>&1)
+      >"$BUILD_DIR/ghc-configure.log" 2>&1); then
+    cat "$BUILD_DIR/ghc-configure.log" >&2
+    return 1
+  fi
   printf '%s\n' "$cfg" > "$stamp"
 }
 
@@ -229,9 +233,8 @@ build_ghc() {
 }
 
 collect_dist() {
-  local tarball
-  tarball="$(find "$SRC_DIR" -maxdepth 1 -name 'ghc-*.tar.*' | head -1)"
-  [ -n "$tarball" ] || { echo "binary dist not found" >&2; exit 1; }
+  local tarball="$SRC_DIR/ghc-${GHC_VERSION}-loongarch64-unknown-linux.tar.xz"
+  [ -f "$tarball" ] || { echo "binary dist not found: $tarball" >&2; exit 1; }
   mkdir -p "$DIST_DIR"
   cp -f "$tarball" "$DIST_DIR/"
   log "dist: $DIST_DIR/$(basename "$tarball")"

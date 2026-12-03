@@ -8,6 +8,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GHC_VERSION: '8.8.3'
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -15,6 +18,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
 
       - name: Install Dependencies
         run: |
@@ -36,11 +40,21 @@ jobs:
       - name: Build
         run: ./build.sh
 
+      - name: Package
+        run: |
+          docker run --rm --platform linux/loong64 \
+            -v "$PWD:/workspace" -w /workspace \
+            -e GHC_VERSION \
+            ghcr.io/loong64/alpine:3.21 \
+            sh ./package-apk.sh
+
       - name: Upload
         uses: actions/upload-artifact@v7
         with:
           name: ghc-loongarch64-linux-musl
-          path: dist/*.tar.xz
+          path: |
+            dist/ghc-${{ env.GHC_VERSION }}-loongarch64-unknown-linux.tar.xz
+            dist/ghc-${{ env.GHC_VERSION }}-r0.apk
           if-no-files-found: error
           compression-level: 0
 
@@ -50,4 +64,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" dist/*.tar.xz --generate-notes
+          gh release create "$RELEASE_TAG" dist/ghc-${{ env.GHC_VERSION }}-loongarch64-unknown-linux.tar.xz dist/ghc-${{ env.GHC_VERSION }}-r0.apk --generate-notes
