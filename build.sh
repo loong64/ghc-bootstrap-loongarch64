@@ -227,9 +227,10 @@ configure_ghc() {
 build_ghc() {
   log "build ghc stage1 + stage2"
   local docs=(HADDOCK_DOCS=NO BUILD_DOCBOOK_HTML=NO BUILD_DOCBOOK_PS=NO BUILD_DOCBOOK_PDF=NO)
-  (cd "$SRC_DIR" && make -j"$JOBS" PARALLEL="$JOBS" V=1 "${docs[@]}")
+  local opts=(BUILD_PROF_LIBS=NO)
+  (cd "$SRC_DIR" && make -j"$JOBS" PARALLEL="$JOBS" V=1 "${docs[@]}" "${opts[@]}")
   log "build binary distribution"
-  (cd "$SRC_DIR" && make binary-dist PARALLEL="$JOBS" V=1 "${docs[@]}")
+  (cd "$SRC_DIR" && make binary-dist PARALLEL="$JOBS" V=1 "${docs[@]}" "${opts[@]}")
 }
 
 collect_dist() {

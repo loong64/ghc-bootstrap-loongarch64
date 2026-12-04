@@ -9,8 +9,8 @@ root=$(cd "$(dirname "$0")" && pwd)
 dist_dir=${DIST_DIR:-"$root/dist"}
 archive="$dist_dir/ghc-$GHC_VERSION-loongarch64-unknown-linux.tar.xz"
 
-apk add --no-cache abuild build-base gmp-dev libffi-dev ncurses-dev openssl perl sudo xz
-abuild-keygen -a -n
+apk add --no-cache abuild build-base gmp-dev libffi-dev ncurses-dev openssl perl pigz sudo xz
+abuild-keygen -a -i -n
 
 dist_dir=$(cd "$dist_dir" && pwd)
 archive="$dist_dir/ghc-$GHC_VERSION-loongarch64-unknown-linux.tar.xz"
@@ -19,6 +19,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/ghc" "$work/repo"
 cp "$root/alpine/APKBUILD" "$work/ghc/APKBUILD"
+for f in "$root/alpine/"*.post-install; do
+	[ -e "$f" ] || continue
+	cp "$f" "$work/ghc/"
+done
 ln -s "$archive" "$work/ghc/$(basename "$archive")"
 
 cd "$work/ghc"

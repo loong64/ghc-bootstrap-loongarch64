@@ -158,3 +158,17 @@
    checkDuplicateModules pkg
    checkExposedModules db_stack pkg
    checkOtherModules pkg
+diff --git a/mk/config.mk.in b/mk/config.mk.in
+--- a/mk/config.mk.in
++++ b/mk/config.mk.in
+@@ -260,7 +260,10 @@
+ # but with -dynamic-too it's cheap, and makes life easier.
+ GhcLibWays = v
+ 
++# Profiling libraries are not shipped, so the installed tree must not expect a
++# stage2_p build (utils/iserv would otherwise look for a missing package-data.mk).
++BUILD_PROF_LIBS = NO
+ # In addition to the normal sequential way, the default is to also build
+ # profiled prelude libraries
+ # $(if $(filter ...)) allows controlling this expression from build.mk.
+ GhcLibWays += $(if $(filter $(BUILD_PROF_LIBS),NO),,p)
