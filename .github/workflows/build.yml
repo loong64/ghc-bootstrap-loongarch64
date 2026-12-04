@@ -33,9 +33,9 @@ jobs:
         with:
           path: |
             ~/.cache/ccache
-          key: ${{ runner.os }}-ghc-loongarch64-${{ github.sha }}
+          key: ${{ runner.os }}-ghc-${{ ENV.GHC_VERSION }}-loongarch64-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-ghc-loongarch64-
+            ${{ runner.os }}-ghc-
 
       - name: Build
         run: ./build.sh
